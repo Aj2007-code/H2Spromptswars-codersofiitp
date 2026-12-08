@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TripSplit — Bento Command Center</title>
+<style>
+  :root { --bg:#f1f5f9; --card:#ffffff; --ink:#0f172a; --muted:#64748b; --accent:#059669; --accent-soft:#d1fae5; --border:#e2e8f0; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,-apple-system,sans-serif; }
+  body { background:var(--bg); color:var(--ink); display:flex; min-height:100vh; }
+  aside { width:260px; background:#0f172a; color:#f8fafc; padding:24px; display:flex; flex-direction:column; gap:20px; }
+  aside h1 { font-size:1.4rem; color:#34d399; letter-spacing:-0.5px; }
+  .nav-btn { background:transparent; border:1px solid #334155; color:#cbd5e1; padding:10px 14px; border-radius:10px; text-align:left; cursor:pointer; font-weight:600; }
+  .nav-btn.active, .nav-btn:hover { background:#1e293b; color:#fff; border-color:#34d399; }
+  main { flex:1; padding:24px; max-width:1280px; margin:0 auto; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px; }
+  .bento { display:grid; grid-template-columns:repeat(12, 1fr); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; box-shadow:0 1px 3px rgba(0,0,0,0.04); }
+  .col-4 { grid-column:span 4; } .col-6 { grid-column:span 6; } .col-8 { grid-column:span 8; } .col-12 { grid-column:span 12; }
+  @media(max-width:900px){ body{flex-direction:column;} aside{width:100%;} .col-4,.col-6,.col-8{grid-column:span 12;} }
+  h2 { font-size:1.05rem; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; }
+  .badge { background:var(--accent-soft); color:var(--accent); padding:3px 9px; border-radius:99px; font-size:0.75rem; font-weight:700; }
+  .btn { background:var(--accent); color:#fff; border:none; padding:8px 14px; border-radius:8px; cursor:pointer; font-weight:600; font-size:0.85rem; }
+  .btn-sm { padding:4px 8px; font-size:0.75rem; }
+  .btn-outline { background:#fff; color:var(--ink); border:1px solid var(--border); }
+  .btn-danger { background:#ef4444; }
+  input, select { padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:0.85rem; width:100%; }
+  .row { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  .stop-item { display:flex; align-items:center; justify-content:space-between; padding:10px; border:1px solid var(--border); border-radius:10px; margin-bottom:8px; background:#f8fafc; }
+  .bar-bg { height:10px; background:#e2e8f0; border-radius:99px; overflow:hidden; margin-top:4px; }
+  .bar-fill { height:100%; background:var(--accent); }
+  table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
+  .pos { color:#059669; font-weight:700; } .neg { color:#dc2626; font-weight:700; }
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <h1>TripSplit</h1>
+    <p style="font-size:0.8rem;color:#94a3b8;margin-top:4px;">Bento Command Workspace</p>
+  </div>
+  <div style="background:#1e293b;padding:12px;border-radius:10px;font-size:0.8rem;">
+    <div style="color:#94a3b8;">Invite Join Code</div>
+    <div id="joinCodeBox" style="font-size:1.1rem;font-weight:700;color:#34d399;margin:4px 0;"></div>
+    <button class="btn btn-sm" onclick="copyInvite()">Copy Invite Link</button>
+  </div>
+  <button class="nav-btn active" onclick="setTab('all')">Overview & Ledger</button>
+  <button class="nav-btn" onclick="setTab('route')">Multi-Stop Route</button>
+  <button class="nav-btn" onclick="setTab('settle')">End-of-Trip Analytics</button>
+  <div style="margin-top:auto;">
+    <button class="btn btn-outline" style="width:100%;" onclick="resetDemo()">Reset Demo Data</button>
+  </div>
+</aside>
+<main>
+  <div class="topbar">
+    <div>
+      <h1 id="tripTitle" style="font-size:1.5rem;"></h1>
+      <span id="tripMeta" style="color:var(--muted);font-size:0.85rem;"></span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" id="toggleCloseBtn" onclick="toggleTripClose()"></button>
+    </div>
+  </div>
+  <div id="appRoot" class="bento"></div>
+</main>
+<script>
+
+const CORE_ENGINE = {
+  // Deterministic debt simplification (greedy min-cash-flow)
+  simplifyDebts(balances) {
+    // balances: { memberId: netAmount } (+ means owed money, - means owes money)
+    const debtors = [];
+    const creditors = [];
+    Object.entries(balances).forEach(([id, bal]) => {
+      const rounded = Math.round(bal * 100) / 100;
+      if (rounded < -0.01) debtors.push({ id, amount: -rounded });
+      else if (rounded > 0.01) creditors.push({ id, amount: rounded });
+    });
+    debtors.sort((a, b) => b.amount - a.amount);
+    creditors.sort((a, b) => b.amount - a.amount);
+
+    const txns = [];
+    let i = 0, j = 0;
+    while (i < debtors.length && j < creditors.length) {
+      const pay = Math.min(debtors[i].amount, creditors[j].amount);
+      const cleanPay = Math.round(pay * 100) / 100;
+      if (cleanPay > 0) {
+        txns.push({ from: debtors[i].id, to: creditors[j].id, amount: cleanPay });
+      }
+      debtors[i].amount = Math.round((debtors[i].amount - pay) * 100) / 100;
+      creditors[j].amount = Math.round((creditors[j].amount - pay) * 100) / 100;
+      if (debtors[i].amount <= 0.01) i++;
+      if (creditors[j].amount <= 0.01) j++;
+    }
+    return txns;
+  },
+
+  // Exact split with cent/rupee penny reconciliation
+  computeExpenseShares(exp, members) {
+    const shares = {};
+    members.forEach(m => shares[m.id] = 0);
+    if (exp.splitType === 'exact' && exp.exactAmounts) {
+      Object.entries(exp.exactAmounts).forEach(([mid, val]) => {
+        shares[mid] = Number(val) || 0;
+      });
+      return shares;
+    }
+    const eligible = exp.splitAmong || [];
+    if (eligible.length === 0) return shares;
+    const totalCents = Math.round(Number(exp.amount) * 100);
+    const baseCents = Math.floor(totalCents / eligible.length);
+    let remainder = totalCents - baseCents * eligible.length;
+    eligible.forEach((mid, idx) => {
+      const extra = idx < remainder ? 1 : 0;
+      shares[mid] = (baseCents + extra) / 100;
+    });
+    return shares;
+  },
+
+  calculateSummary(trip) {
+    const paid = {};
+    const consumed = {};
+    const net = {};
+    const byCategory = {};
+    const byDay = {};
+
+    trip.members.forEach(m => {
+      paid[m.id] = 0;
+      consumed[m.id] = 0;
+      net[m.id] = 0;
+    });
+
+    let totalSpend = 0;
+    trip.expenses.forEach(exp => {
+      const amt = Number(exp.amount) || 0;
+      totalSpend += amt;
+      paid[exp.paidBy] = (paid[exp.paidBy] || 0) + amt;
+      byCategory[exp.category] = (byCategory[exp.category] || 0) + amt;
+      const dayKey = exp.date || 'Day 1';
+      byDay[dayKey] = (byDay[dayKey] || 0) + amt;
+
+      const shares = this.computeExpenseShares(exp, trip.members);
+      Object.entries(shares).forEach(([mid, share]) => {
+        consumed[mid] = (consumed[mid] || 0) + share;
+      });
+    });
+
+    trip.members.forEach(m => {
+      net[m.id] = Math.round(((paid[m.id] || 0) - (consumed[m.id] || 0)) * 100) / 100;
+    });
+
+    const settlements = this.simplifyDebts(net);
+    return { totalSpend, paid, consumed, net, byCategory, byDay, settlements };
+  },
+
+  isMemberActiveOnDate(member, dateStr) {
+    if (!dateStr) return true;
+    if (member.joinDate && dateStr < member.joinDate) return false;
+    if (member.leaveDate && dateStr > member.leaveDate) return false;
+    return true;
+  },
+
+  getDefaultTrip() {
+    return {
+      name: "Rajasthan Heritage Loop",
+      currency: "₹",
+      startDate: "2026-12-10",
+      endDate: "2026-12-15",
+      joinCode: "RAJ-2026",
+      closed: false,
+      members: [
+        { id: "m1", name: "Aman", role: "Admin", joinDate: "2026-12-10", leaveDate: "" },
+        { id: "m2", name: "Riya", role: "Member", joinDate: "2026-12-10", leaveDate: "" },
+        { id: "m3", name: "Karan", role: "Member", joinDate: "2026-12-10", leaveDate: "2026-12-14" },
+        { id: "m4", name: "Neha", role: "Member", joinDate: "2026-12-13", leaveDate: "" }
+      ],
+      stops: [
+        { id: "s1", city: "New Delhi", date: "2026-12-10", duration: "Start", modeToNext: "Train", notes: "Board Shatabdi Express 06:05 AM" },
+        { id: "s2", city: "Jaipur", date: "2026-12-10", duration: "2 Nights", modeToNext: "Cab", notes: "Hawa Mahal, Amer Fort & Johari Bazaar" },
+        { id: "s3", city: "Ajmer", date: "2026-12-12", duration: "4 Hours", modeToNext: "Cab", notes: "Added mid-trip stop for Dargah & Ana Sagar" },
+        { id: "s4", city: "Pushkar", date: "2026-12-12", duration: "1 Night", modeToNext: "Bus", notes: "Brahma Temple & Sunset Camel Safari" },
+        { id: "s5", city: "Udaipur", date: "2026-12-13", duration: "2 Nights", modeToNext: "End", notes: "Lake Pichola boat ride & City Palace" }
+      ],
+      expenses: [
+        { id: "e1", title: "Jaipur Haveli Stay (Fixed)", amount: 9000, category: "Stay", date: "2026-12-10", paidBy: "m1", splitType: "equal", splitAmong: ["m1", "m2", "m3"], exactAmounts: {} },
+        { id: "e2", title: "Chokhi Dhani Thali Dinner", amount: 2400, category: "Food", date: "2026-12-11", paidBy: "m2", splitType: "equal", splitAmong: ["m1", "m2", "m3"], exactAmounts: {} },
+        { id: "e3", title: "Udaipur Scooter Rentals", amount: 1200, category: "Transport", date: "2026-12-13", paidBy: "m3", splitType: "equal", splitAmong: ["m1", "m2", "m3", "m4"], exactAmounts: {} },
+        { id: "e4", title: "Lake Pichola Sunset Boat", amount: 1600, category: "Activities", date: "2026-12-14", paidBy: "m4", splitType: "equal", splitAmong: ["m1", "m2", "m3", "m4"], exactAmounts: {} },
+        { id: "e5", title: "Bagore Ki Haveli Folk Show", amount: 900, category: "Activities", date: "2026-12-15", paidBy: "m1", splitType: "equal", splitAmong: ["m1", "m2", "m4"], exactAmounts: {} }
+      ]
+    };
+  }
+};
+
+let state = JSON.parse(localStorage.getItem('ts_v1')) || CORE_ENGINE.getDefaultTrip();
+let activeTab = 'all';
+
+function save() { localStorage.setItem('ts_v1', JSON.stringify(state)); render(); }
+function resetDemo() { state = CORE_ENGINE.getDefaultTrip(); save(); }
+function copyInvite() { alert('Invite link copied: http://localhost:3000/join/' + state.joinCode); }
+function setTab(t) { activeTab = t; document.querySelectorAll('.nav-btn').forEach((b,i)=>b.classList.toggle('active', ['all','route','settle'][i]===t)); render(); }
+function toggleTripClose() { state.closed = !state.closed; save(); }
+
+function addMember() {
+  const name = document.getElementById('mName').value.trim();
+  const joinDate = document.getElementById('mJoin').value || state.startDate;
+  if(!name) return;
+  state.members.push({ id: 'm'+Date.now(), name, role:'Member', joinDate, leaveDate:'' });
+  save();
+}
+function setLeaveDate(id, val) {
+  const m = state.members.find(x=>x.id===id);
+  if(m) { m.leaveDate = val; save(); }
+}
+function addStop() {
+  const city = document.getElementById('sCity').value.trim();
+  const date = document.getElementById('sDate').value || state.startDate;
+  const mode = document.getElementById('sMode').value;
+  const pos = parseInt(document.getElementById('sPos').value);
+  const notes = document.getElementById('sNotes').value;
+  if(!city) return;
+  const newStop = { id:'s'+Date.now(), city, date, duration:'1 Night', modeToNext:mode, notes };
+  state.stops.splice(pos, 0, newStop);
+  save();
+}
+function moveStop(idx, dir) {
+  if(idx+dir < 0 || idx+dir >= state.stops.length) return;
+  const [item] = state.stops.splice(idx, 1);
+  state.stops.splice(idx+dir, 0, item);
+  save();
+}
+function delStop(idx) { state.stops.splice(idx,1); save(); }
+function changeMode(idx, mode) { state.stops[idx].modeToNext = mode; save(); }
+
+function updateEligibleCheckboxes() {
+  const d = document.getElementById('eDate').value;
+  const box = document.getElementById('eMembersBox');
+  if(!box) return;
+  box.innerHTML = state.members.map(m => {
+    const active = CORE_ENGINE.isMemberActiveOnDate(m, d);
+    return `<label style="font-size:0.8rem;display:flex;align-items:center;gap:4px;background:${active?'#ecfdf5':'#fee2e2'};padding:4px 8px;border-radius:6px;">
+      <input type="checkbox" class="e-chk" value="${m.id}" ${active?'checked':''}> ${m.name} ${!active?'(Away)':''}
+    </label>`;
+  }).join('');
+}
+
+function addExpense() {
+  const title = document.getElementById('eTitle').value.trim();
+  const amount = parseFloat(document.getElementById('eAmt').value);
+  const category = document.getElementById('eCat').value;
+  const date = document.getElementById('eDate').value || state.startDate;
+  const paidBy = document.getElementById('ePaidBy').value;
+  const splitType = document.getElementById('eSplitType').value;
+  const splitAmong = Array.from(document.querySelectorAll('.e-chk:checked')).map(c=>c.value);
+  if(!title || isNaN(amount) || amount<=0 || splitAmong.length===0) return alert('Fill valid title, amount, and split members');
+  let exactAmounts = {};
+  if(splitType === 'exact') {
+    const per = Math.floor((amount*100)/splitAmong.length)/100;
+    splitAmong.forEach((id,i)=> exactAmounts[id] = i===0 ? +(amount - per*(splitAmong.length-1)).toFixed(2) : per);
+  }
+  state.expenses.unshift({ id:'e'+Date.now(), title, amount, category, date, paidBy, splitType, splitAmong, exactAmounts });
+  save();
+}
+
+function render() {
+  const summary = CORE_ENGINE.calculateSummary(state);
+  document.getElementById('tripTitle').textContent = state.name + (state.closed ? ' [CLOSED]' : '');
+  document.getElementById('tripMeta').textContent = `${state.startDate} to ${state.endDate} • ${state.members.length} Travelers • ${state.stops.length} Stops`;
+  document.getElementById('joinCodeBox').textContent = state.joinCode;
+  document.getElementById('toggleCloseBtn').textContent = state.closed ? 'Reopen Trip' : 'Close & Settle Trip';
+
+  const root = document.getElementById('appRoot');
+  let html = '';
+
+  // Top KPI Bento Cards
+  html += `
+    <div class="card col-4"><div style="color:var(--muted);font-size:0.8rem;">Total Group Spend</div><div style="font-size:1.8rem;font-weight:800;margin-top:4px;">${state.currency}${summary.totalSpend.toFixed(2)}</div></div>
+    <div class="card col-4"><div style="color:var(--muted);font-size:0.8rem;">Avg Spend / Person</div><div style="font-size:1.8rem;font-weight:800;margin-top:4px;">${state.currency}${(summary.totalSpend / Math.max(1,state.members.length)).toFixed(2)}</div></div>
+    <div class="card col-4"><div style="color:var(--muted);font-size:0.8rem;">Min Settlement Transfers</div><div style="font-size:1.8rem;font-weight:800;color:var(--accent);margin-top:4px;">${summary.settlements.length} txns</div></div>
+  `;
+
+  if(activeTab === 'all' || activeTab === 'route') {
+    html += `<div class="card col-6">
+      <h2>Multi-Stop Route & Transit Modes <span class="badge">${state.stops.length} Stops</span></h2>
+      ${state.stops.map((s, idx) => `
+        <div class="stop-item">
+          <div>
+            <strong>${idx+1}. ${s.city}</strong> <span style="font-size:0.75rem;color:var(--muted);">(${s.date} • ${s.duration})</span>
+            <div style="font-size:0.8rem;color:#475569;">${s.notes || ''}</div>
+            ${idx < state.stops.length-1 ? `<div style="margin-top:4px;font-size:0.75rem;">Next leg via:
+              <select style="width:auto;padding:2px 6px;" onchange="changeMode(${idx}, this.value)">
+                ${['Train','Cab','Bus','Flight','Bike','Walking'].map(m=>`<option ${s.modeToNext===m?'selected':''}>${m}</option>`).join('')}
+              </select>
+            </div>` : ''}
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-outline btn-sm" onclick="moveStop(${idx},-1)">↑</button>
+            <button class="btn btn-outline btn-sm" onclick="moveStop(${idx},1)">↓</button>
+            <button class="btn btn-danger btn-sm" onclick="delStop(${idx})">×</button>
+          </div>
+        </div>
+      `).join('')}
+      <div class="row" style="margin-top:12px;">
+        <input id="sCity" placeholder="New City / Stop" style="flex:2;">
+        <input id="sDate" type="date" value="${state.startDate}" style="flex:1;">
+        <select id="sMode" style="flex:1;"><option>Cab</option><option>Train</option><option>Bus</option><option>Flight</option><option>Bike</option><option>Walking</option></select>
+        <select id="sPos" style="flex:1;">${state.stops.map((_,i)=>`<option value="${i}">Insert #${i+1}</option>`).join('')}<option value="${state.stops.length}" selected>At End</option></select>
+      </div>
+      <div class="row">
+        <input id="sNotes" placeholder="Stop notes (attractions, hotel...)" style="flex:3;">
+        <button class="btn" onclick="addStop()">+ Insert Stop</button>
+      </div>
+    </div>`;
+  }
+
+  if(activeTab === 'all') {
+    html += `<div class="card col-6">
+      <h2>Group Roster & Join/Leave Windows <span class="badge">Late-Joiner Protected</span></h2>
+      <table>
+        <thead><tr><th>Member</th><th>Role</th><th>Joined</th><th>Left (Optional)</th></tr></thead>
+        <tbody>
+          ${state.members.map(m => `<tr>
+            <td><strong>${m.name}</strong></td>
+            <td>${m.role}</td>
+            <td>${m.joinDate}</td>
+            <td><input type="date" value="${m.leaveDate}" onchange="setLeaveDate('${m.id}', this.value)" style="padding:3px 6px;"></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="row" style="margin-top:12px;">
+        <input id="mName" placeholder="New friend name" style="flex:2;">
+        <input id="mJoin" type="date" value="${state.startDate}" style="flex:1;">
+        <button class="btn" onclick="addMember()">+ Join Trip</button>
+      </div>
+    </div>
+
+    <div class="card col-8">
+      <h2>Shared Expenses Ledger</h2>
+      <div class="row" style="background:#f8fafc;padding:12px;border-radius:12px;border:1px solid var(--border);">
+        <input id="eTitle" placeholder="Expense title (e.g. Taxi, Lunch)" style="flex:2;">
+        <input id="eAmt" type="number" placeholder="Amount" style="flex:1;">
+        <select id="eCat" style="flex:1;"><option>Stay</option><option>Food</option><option>Transport</option><option>Activities</option><option>Shopping</option><option>Other</option></select>
+        <input id="eDate" type="date" value="${state.startDate}" onchange="updateEligibleCheckboxes()" style="flex:1;">
+        <select id="ePaidBy" style="flex:1;">${state.members.map(m=>`<option value="${m.id}">Paid: ${m.name}</option>`).join('')}</select>
+        <select id="eSplitType" style="flex:1;"><option value="equal">Equal Split</option><option value="exact">Exact Split</option></select>
+        <div id="eMembersBox" style="width:100%;display:flex;gap:6px;flex-wrap:wrap;margin:4px 0;"></div>
+        <button class="btn" onclick="addExpense()">+ Record Expense</button>
+      </div>
+      <table>
+        <thead><tr><th>Date</th><th>Item</th><th>Category</th><th>Paid By</th><th>Split Among</th><th>Amount</th></tr></thead>
+        <tbody>
+          ${state.expenses.map(e => {
+            const payer = state.members.find(m=>m.id===e.paidBy)?.name || '?';
+            const names = e.splitAmong.map(id=>state.members.find(m=>m.id===id)?.name).join(', ');
+            return `<tr><td>${e.date}</td><td><strong>${e.title}</strong></td><td><span class="badge">${e.category}</span></td><td>${payer}</td><td style="font-size:0.75rem;">${names}</td><td><strong>${state.currency}${Number(e.amount).toFixed(2)}</strong></td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card col-4">
+      <h2>Live Net Balances</h2>
+      ${state.members.map(m => {
+        const bal = summary.net[m.id] || 0;
+        return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
+          <span>${m.name}</span>
+          <span class="${bal>=0?'pos':'neg'}">${bal>=0?'+':''}${state.currency}${bal.toFixed(2)}</span>
+        </div>`;
+      }).join('')}
+      <h2 style="margin-top:16px;">Minimized Settlement Plan</h2>
+      ${summary.settlements.length === 0 ? '<p style="color:var(--muted);font-size:0.85rem;">All settled up!</p>' :
+        summary.settlements.map(t => {
+          const from = state.members.find(m=>m.id===t.from)?.name;
+          const to = state.members.find(m=>m.id===t.to)?.name;
+          return `<div style="background:#ecfdf5;padding:10px;border-radius:8px;margin-bottom:8px;font-size:0.85rem;">
+            <strong>${from}</strong> pays <strong>${to}</strong> <span style="float:right;font-weight:800;color:#059669;">${state.currency}${t.amount.toFixed(2)}</span>
+          </div>`;
+        }).join('')
+      }
+    </div>`;
+  }
+
+  if(activeTab === 'settle' || state.closed) {
+    const maxCat = Math.max(1, ...Object.values(summary.byCategory));
+    const maxDay = Math.max(1, ...Object.values(summary.byDay));
+    html += `<div class="card col-6">
+      <h2>Category Breakdown</h2>
+      ${Object.entries(summary.byCategory).map(([cat, val]) => `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:0.85rem;"><span>${cat}</span><strong>${state.currency}${val.toFixed(2)}</strong></div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${(val/maxCat)*100}%"></div></div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="card col-6">
+      <h2>Day-Wise Spending Trend</h2>
+      ${Object.entries(summary.byDay).sort().map(([day, val]) => `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:0.85rem;"><span>${day}</span><strong>${state.currency}${val.toFixed(2)}</strong></div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${(val/maxDay)*100}%;background:#0284c7;"></div></div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="card col-12">
+      <h2>Paid vs. Consumed Audit Table</h2>
+      <table>
+        <thead><tr><th>Member</th><th>Total Paid</th><th>Actual Consumed</th><th>Net Balance</th></tr></thead>
+        <tbody>
+          ${state.members.map(m => `<tr>
+            <td><strong>${m.name}</strong></td>
+            <td>${state.currency}${(summary.paid[m.id]||0).toFixed(2)}</td>
+            <td>${state.currency}${(summary.consumed[m.id]||0).toFixed(2)}</td>
+            <td class="${summary.net[m.id]>=0?'pos':'neg'}">${state.currency}${(summary.net[m.id]||0).toFixed(2)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  root.innerHTML = html;
+  updateEligibleCheckboxes();
+}
+render();
+</script>
+</body>
+</html>
